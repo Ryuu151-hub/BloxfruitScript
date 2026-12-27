@@ -1,209 +1,326 @@
--- 1dleryu PvP Script
+-- 1dleryu PvP v2 — Blox Fruits
+-- Executor: any with CoreGui access (syn, KRNL, gethui-capable)
+-- UI: draggable icon + panel, close button, live toggles
 
--- Configuration
-local config = {
-    esp = true,
-    aimbot = true,
-    autoSwing = true,
-    teamCheck = true,
-    iconSize = 40,
+local Players           = game:GetService("Players")
+local RunService        = game:GetService("RunService")
+local UserInputService  = game:GetService("UserInputService")
+local CoreGui           = game:GetService("CoreGui")
+
+local LP = Players.LocalPlayer
+
+local cfg = {
+    esp          = true,
+    aimbot       = true,
+    autoSwing    = false,
+    teamCheck    = true,
+    fov          = 200,
+    aimSmooth    = 0.35,
+    iconSize     = 44,
 }
 
--- Services
-local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
-local UserInputService = game:GetService("UserInputService")
+local flags = {
+    esp        = cfg.esp,
+    aimbot     = cfg.aimbot,
+    autoSwing  = cfg.autoSwing,
+    teamCheck  = cfg.teamCheck,
+}
 
--- LocalPlayer
-local LP = Players.LocalPlayer
-local char = LP.Character
-local hrp = char:WaitForChild("HumanoidRootPart")
+local panelOpen = true
 
+-- ============================================================
+-- Parent helper — CoreGui if we have it, PlayerGui fallback
+-- ============================================================
+local function uiParent()
+    local ok, gui = pcall(function()
+        local g = Instance.new("ScreenGui")
+        g.Name = "1dleryu_PvP"
+        g.ResetOnSpawn = false
+        g.IgnoreGuiInset = true
+        g.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+        g.Parent = CoreGui
+        return g
+    end)
+    if ok and gui then return gui end
+    local g = Instance.new("ScreenGui")
+    g.Name = "1dleryu_PvP"
+    g.ResetOnSpawn = false
+    g.IgnoreGuiInset = true
+    g.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    g.Parent = LP:WaitForChild("PlayerGui")
+    return g
+end
+
+local gui = uiParent()
+
+-- ============================================================
 -- ESP
+-- ============================================================
 local espFolder = Instance.new("Folder")
-espFolder.Name = "ESP"
-espFolder.Parent = game.CoreGui
+espFolder.Name = "ESP_1dleryu"
+espFolder.Parent = gui
 
-local function makeESP(plr)
+local espEntries = {}
+
+local function buildESP(plr)
+    if plr == LP then return end
+
     local box = Instance.new("BillboardGui")
     box.Name = plr.Name
-    box.Size = UDim2.new(0, config.iconSize, 0, config.iconSize)
+    box.Size = UDim2.new(0, 72, 0, 72)
     box.AlwaysOnTop = true
+    box.Enabled = flags.esp
     box.Parent = espFolder
 
     local label = Instance.new("TextLabel")
     label.Size = UDim2.new(1, 0, 1, 0)
     label.BackgroundTransparency = 1
-    label.TextColor3 = Color3.fromRGB(255, 60, 60)
+    label.TextColor3 = Color3.fromRGB(255, 70, 70)
     label.TextStrokeTransparency = 0
     label.Font = Enum.Font.GothamBold
     label.TextScaled = true
     label.Text = plr.Name
     label.Parent = box
 
-    plr.CharacterAdded:Connect(function(ch)
-        task.wait(0.2)
-        box.Adornee = ch:FindFirstChild("HumanoidRootPart")
-    end)
-    if plr.Character then
-        box.Adornee = plr.Character:FindFirstChild("HumanoidRootPart")
+    local function bind(ch)
+        if not ch then return end
+        task.wait(0.15)
+        local hrp = ch:FindFirstChild("HumanoidRootPart")
+        if hrp then box.Adornee = hrp end
     end
+
+    if plr.Character then bind(plr.Character) end
+    plr.CharacterAdded:Connect(bind)
+
+    espEntries[plr] = box
 end
 
 for _, plr in ipairs(Players:GetPlayers()) do
-    if plr ~= LP then makeESP(plr) end
+    buildESP(plr)
 end
-Players.PlayerAdded:Connect(function(plr)
-    if plr ~= LP then makeESP(plr) end
+Players.PlayerAdded:Connect(buildESP)
+Players.PlayerRemoving:Connect(function(plr)
+    local box = espEntries[plr]
+    if box then box:Destroy() end
+    espEntries[plr] = nil
 end)
 
--- Aimbot
-local cam = game.Workspace.CurrentCamera
-
-local function worldToScreen(pos)
-    local v = cam:WorldToViewportPoint(pos)
-    return Vector2.new(v.X, v.Y), v.Z
+local function setESPEnabled(state)
+    for _, box in pairs(espEntries) do
+        if box and box.Parent then box.Enabled = state end
+    end
 end
+
+-- ============================================================
+-- Aimbot
+-- ============================================================
+local cam = workspace.CurrentCamera
 
 local function closestTarget()
     local best, bestD = nil, math.huge
     local center = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
+
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr == LP then continue end
-        if config.teamCheck and plr.Team == LP.Team then continue end
+        if flags.teamCheck and plr.Team == LP.Team and plr.Team ~= nil then continue end
+
         local ch = plr.Character
         if not ch then continue end
+
+        local hum = ch:FindFirstChildOfClass("Humanoid")
+        if not hum or hum.Health <= 0 then continue end
+
         local hrp = ch:FindFirstChild("HumanoidRootPart")
         if not hrp then continue end
+
         local part = ch:FindFirstChild("Head") or hrp
-        local sp, depth = worldToScreen(part.Position)
+        local screenPos, depth = cam:WorldToViewportPoint(part.Position)
         if depth <= 0 then continue end
-        local d = (sp - center).Magnitude
+
+        local d = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
+        if d > cfg.fov then continue end
+
         if d < bestD then
-            bestD, best = d, part
+            bestD = d
+            best = part
         end
     end
+
     return best
 end
 
 RunService.RenderStepped:Connect(function()
-    if not config.aimbot then return end
+    if not flags.aimbot then return end
     local target = closestTarget()
     if not target then return end
     local look = CFrame.new(cam.CFrame.Position, target.Position)
-    cam.CFrame = look
+    cam.CFrame = cam.CFrame:Lerp(look, cfg.aimSmooth)
 end)
 
+-- ============================================================
 -- Auto Swing
-local function applyAutoSwing(tool)
-    if not tool:IsA("Tool") then return end
-    local hook
-    hook = tool.Activated:Connect(function()
+-- ============================================================
+task.spawn(function()
+    while true do
+        task.wait(0.18)
+        if not flags.autoSwing then continue end
+        local ch = LP.Character
+        if not ch then continue end
         local target = closestTarget()
-        if target then
-            pcall(function() tool:Activate() end)
+        if not target then continue end
+
+        for _, t in ipairs(ch:GetChildren()) do
+            if t:IsA("Tool") then
+                pcall(function() t:Activate() end)
+                break
+            end
         end
-    end)
-    tool.Destroying:Connect(function()
-        if hook then hook:Disconnect() end
-    end)
-end
-
-local function watchTools()
-    char = LP.Character
-    if not char then return end
-    for _, t in ipairs(char:GetChildren()) do
-        if t:IsA("Tool") then applyAutoSwing(t) end
     end
-    char.ChildAdded:Connect(function(t)
-        if t:IsA("Tool") then applyAutoSwing(t) end
-    end)
-end
-
-if LP.Character then watchTools() end
-LP.CharacterAdded:Connect(function(ch)
-    task.wait(0.5)
-    watchTools()
 end)
 
--- UI
-local screenGui = Instance.new("ScreenGui")
-screenGui.Name = "1dleryuPvP"
-screenGui.ResetOnSpawn = false
-screenGui.Parent = game.CoreGui
+-- ============================================================
+-- UI — draggable icon + panel
+-- ============================================================
+local icon = Instance.new("ImageButton")
+icon.Name = "Icon"
+icon.Size = UDim2.new(0, cfg.iconSize, 0, cfg.iconSize)
+icon.Position = UDim2.new(0, 24, 0, 24)
+icon.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
+icon.BorderSizePixel = 0
+icon.Image = "rbxassetid://44833178"
+icon.ImageColor3 = Color3.fromRGB(255, 90, 90)
+icon.AutoButtonColor = false
+icon.Parent = gui
+Instance.new("UICorner", icon).CornerRadius = UDim.new(0, 10)
 
-local frame = Instance.new("Frame")
-frame.Size = UDim2.new(0, 300, 0, 200)
-frame.Position = UDim2.new(0, 20, 0, 20)
-frame.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
-frame.BorderSizePixel = 0
-frame.Parent = screenGui
+local panel = Instance.new("Frame")
+panel.Name = "Panel"
+panel.Size = UDim2.new(0, 240, 0, 220)
+panel.Position = UDim2.new(0, 24, 0, 24)
+panel.BackgroundColor3 = Color3.fromRGB(22, 22, 28)
+panel.BorderSizePixel = 0
+panel.Visible = panelOpen
+panel.Parent = gui
+Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 10)
 
-local icon = Instance.new("ImageLabel")
-icon.Size = UDim2.new(0, config.iconSize, 0, config.iconSize)
-icon.Image = "rbxassetid://44833178" -- Lucid icon
-icon.BackgroundTransparency = 1
-icon.Parent = frame
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -40, 0, 32)
+title.Position = UDim2.new(0, 10, 0, 0)
+title.BackgroundTransparency = 1
+title.Text = "1dleryu PvP"
+title.TextColor3 = Color3.fromRGB(255, 90, 90)
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Font = Enum.Font.GothamBold
+title.TextSize = 16
+title.Parent = panel
 
-local closeButton = Instance.new("ImageButton")
-closeButton.Size = UDim2.new(0, 20, 0, 20)
-closeButton.Position = UDim2.new(1, -20, 0, 0)
-closeButton.Image = "rbxassetid://39263064" -- Close icon
-closeButton.BackgroundTransparency = 1
-closeButton.Parent = frame
+local closeBtn = Instance.new("ImageButton")
+closeBtn.Size = UDim2.new(0, 22, 0, 22)
+closeBtn.Position = UDim2.new(1, -30, 0, 5)
+closeBtn.BackgroundColor3 = Color3.fromRGB(60, 30, 30)
+closeBtn.BorderSizePixel = 0
+closeBtn.Image = ""
+closeBtn.Text = "X"
+closeBtn.TextColor3 = Color3.fromRGB(255, 90, 90)
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 13
+closeBtn.AutoButtonColor = false
+closeBtn.Parent = panel
+Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 6)
 
-local drag = false
-local offset = Vector2.new()
+local y = 36
+local function addToggle(label, key)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, -16, 0, 32)
+    btn.Position = UDim2.new(0, 8, 0, y)
+    y = y + 36
+    btn.BackgroundColor3 = Color3.fromRGB(38, 38, 48)
+    btn.BorderSizePixel = 0
+    btn.TextColor3 = Color3.fromRGB(230, 230, 230)
+    btn.Font = Enum.Font.Gotham
+    btn.TextSize = 13
+    btn.Text = label .. ": " .. tostring(flags[key])
+    btn.TextXAlignment = Enum.TextXAlignment.Left
+    btn.AutoButtonColor = false
+    btn.Parent = panel
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
 
-UserInputService.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1 then
-        if frame:IsAncestorOf(input.Parent) then
-            drag = true
-            offset = input.Position - frame.Position
-        end
+    btn.MouseButton1Click:Connect(function()
+        flags[key] = not flags[key]
+        btn.Text = label .. ": " .. tostring(flags[key])
+        if key == "esp" then setESPEnabled(flags.esp) end
+    end)
+end
+
+addToggle("ESP", "esp")
+addToggle("Aimbot", "aimbot")
+addToggle("Auto Swing", "autoSwing")
+addToggle("Team Check", "teamCheck")
+
+-- ---- Drag — panel ----
+local dragging, dragStart, startPos
+
+panel.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        dragStart = input.Position
+        startPos = panel.Position
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                dragging = false
+            end
+        end)
     end
 end)
 
 UserInputService.InputChanged:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseMovement then
-        if drag then
-            frame.Position = UDim2.new(0, input.Position.X - offset.X, 0, input.Position.Y - offset.Y)
-        end
+    if not dragging then return end
+    if input.UserInputType == Enum.UserInputType.MouseMovement
+        or input.UserInputType == Enum.UserInputType.Touch then
+        local delta = input.Position - dragStart
+        panel.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X,
+                                    startPos.Y.Scale, startPos.Y.Offset + delta.Y)
     end
 end)
 
-UserInputService.InputEnded:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1 then
-        drag = false
+-- ---- Drag — icon ----
+local iconDragging, iconStart, iconStartPos
+
+icon.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+        iconDragging = true
+        iconStart = input.Position
+        iconStartPos = icon.Position
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                iconDragging = false
+            end
+        end)
     end
 end)
 
-closeButton.MouseButton1Click:Connect(function()
-    frame.Visible = false
+UserInputService.InputChanged:Connect(function(input)
+    if not iconDragging then return end
+    if input.UserInputType == Enum.UserInputType.MouseMovement
+        or input.UserInputType == Enum.UserInputType.Touch then
+        local delta = input.Position - iconStart
+        icon.Position = UDim2.new(iconStartPos.X.Scale, iconStartPos.X.Offset + delta.X,
+                                   iconStartPos.Y.Scale, iconStartPos.Y.Offset + delta.Y)
+    end
 end)
 
+-- ---- Icon click — toggles panel ----
 icon.MouseButton1Click:Connect(function()
-    frame.Visible = not frame.Visible
+    panelOpen = not panelOpen
+    panel.Visible = panelOpen
 end)
 
-local toggleButtons = {}
-for i, feature in ipairs({"ESP", "Aimbot", "Auto Swing", "Team Check"}) do
-    local button = Instance.new("TextButton")
-    button.Size = UDim2.new(1, 0, 0, 30)
-    button.Position = UDim2.new(0, 0, 0, (i - 1) * 30 + 50)
-    button.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
-    button.BorderSizePixel = 0
-    button.TextColor3 = Color3.fromRGB(230, 230, 230)
-    button.Font = Enum.Font.Gotham
-    button.TextSize = 13
-    button.Text = feature .. ": " .. tostring(config[feature:lower()])
-    button.Parent = frame
-    table.insert(toggleButtons, button)
+-- ---- Close button ----
+closeBtn.MouseButton1Click:Connect(function()
+    panelOpen = false
+    panel.Visible = false
+end)
 
-    button.MouseButton1Click:Connect(function()
-        config[feature:lower()] = not config[feature:lower()]
-        button.Text = feature .. ": " .. tostring(config[feature:lower()])
-    end)
-end
-
-print("[1dleryu PvP] loaded")
+print("[1dleryu PvP] loaded — icon top-left, drag it, click to toggle panel")
